@@ -1,0 +1,4 @@
+firmware/
+boards.json
+__pycache__/
+*.pyc
