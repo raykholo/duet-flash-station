@@ -56,11 +56,28 @@ Set a different port with `PORT=9000 python3 server.py`.
 5. **Log it** — tag a disposition (spare / klipper / kit / printer / suspect) +
    notes, *Add to log*. Export the table with *Export .md*.
 
+## Prepare SD card (shelf spare)
+
+The **Prepare SD card** panel builds the file tree a Duet 2 wants so a
+freshly-flashed board boots to DWC over WiFi and is ready for a real config:
+`/firmware/` (combined + WiFi-server + SD-IAP bins), `/www/` (DuetWebControl,
+unzipped), `/sys/config.g` (a minimal placeholder baseline — WiFi + HTTP only,
+no kinematics, meant to be replaced at install). Pick a version and a target:
+
+- a **mounted FAT card** (auto-detected removable mounts under `/run/media`,
+  `/media`, `/mnt` — system disks are never offered) → written straight onto it;
+- or **Download .zip** → unzip onto a card yourself.
+
+Also runs standalone: `python3 sd_image.py --version 3.6.3 --zip sd.zip`
+(or `--out /run/media/<user>/<card>`, `--list-cards`).
+
 ## Files
 
 - `server.py` — backend (device ops + HTTP/SSE)
 - `index.html` — single-page UI
-- `firmware/` — downloaded firmware bins (gitignored)
+- `klipper_build.py` — integrated Klipper SAM4E8E build (vendors toolchain)
+- `sd_image.py` — SD-card image builder (firmware + DWC + baseline config)
+- `firmware/`, `build/` — download/build caches (gitignored)
 - `boards.json` — the board log (gitignored; export to Markdown for the repo)
 
 ## Notes / limitations
@@ -69,6 +86,8 @@ Set a different port with `PORT=9000 python3 server.py`.
 - `ModemManager` can grab `/dev/ttyACM*` briefly on plug-in and interfere with
   the serial read; if identify reads come back empty, just click it again, or
   mask ModemManager.
-- Scope is the bench-flash loop. The full RRF2→RRF3 config migration / WiFi
-  provisioning / SD staging we did for Delta-Silver is intentionally out of
-  scope here (one-off, per-printer).
+- Scope is the bench-flash loop + shelf-spare SD prep. The full RRF2→RRF3
+  config migration and WiFi provisioning we did for Delta-Silver is
+  intentionally out of scope here (one-off, per-printer).
+- The SD baseline `config.g` is a generic placeholder (no kinematics) — it gets
+  the board onto DWC; the real machine config is added at install time.

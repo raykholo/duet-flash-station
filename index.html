@@ -140,6 +140,19 @@
     </div>
   </div>
 
+  <!-- SD card prep -->
+  <div class="card full">
+    <h2>Prepare SD card · shelf spare</h2>
+    <div class="muted" style="margin:-4px 0 10px">Builds <b>firmware + DuetWebControl + a baseline config.g</b> for a freshly-flashed board.
+      Write straight onto a mounted FAT card, or download a .zip to unzip onto one.</div>
+    <div class="row" style="margin-top:0">
+      <div class="narrow"><label>RRF version</label><input id="sdVer" value="3.6.3"></div>
+      <div style="flex:2"><label>Target</label><select id="sdTarget"></select></div>
+      <button id="sdRefresh" class="ghost" style="flex:0 0 auto" title="rescan cards">↻</button>
+      <button id="sdBtn" class="alt">Prepare SD</button>
+    </div>
+  </div>
+
   <!-- log console -->
   <div class="card full"><h2>Activity</h2><div id="log"></div></div>
 
@@ -223,6 +236,10 @@ es.onmessage = e => {
   else if(ev.type==="log"){ logLine(ev.msg, ev.level); }
   else if(ev.type==="flashed"){ logLine("➜ Now power-cycle the board (unplug → 2s → replug).","ok"); }
   else if(ev.type==="identified"){ showId(ev.info); }
+  else if(ev.type==="sd"){
+    $("#sdBtn").disabled = !!ev.busy;
+    if(ev.mode==="zip" && ev.zip) window.open("/api/sd/download","_blank");
+  }
 };
 es.onerror = ()=> $("#bannerText").innerHTML="<b>Server offline</b><div>is server.py running?</div>";
 
@@ -281,6 +298,17 @@ async function loadBoards(){
     <td>${(r.notes||"").replace(/</g,"&lt;")}</td></tr>`).join("");
 }
 loadBoards();
+
+async function loadCards(){
+  let cards=[]; try{ cards = await (await fetch("/api/sd/cards")).json(); }catch(e){}
+  $("#sdTarget").innerHTML = `<option value="">⬇ Download .zip</option>` +
+    cards.map(c=>`<option value="${c.mount}">card: ${c.mount} (${c.size_gb} GB ${c.fs})</option>`).join("");
+}
+$("#sdRefresh").onclick = loadCards; loadCards();
+$("#sdBtn").onclick = ()=>{ $("#sdBtn").disabled=true;
+  fetch("/api/sd/prepare",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({version:$("#sdVer").value.trim()||"3.6.3", target:$("#sdTarget").value})});
+};
 </script>
 </body>
 </html>

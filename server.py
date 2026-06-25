@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import klipper_build
+import sd_image
 
 HERE = Path(__file__).resolve().parent
 FW_DIR = HERE / "firmware"
@@ -299,6 +300,38 @@ def do_identify():
             log("Couldn't read board id — try again (board may still be booting).", "error")
 
 
+# ---- SD card image ------------------------------------------------------------
+
+SD = {"busy": False, "zip": None}
+
+
+def do_sd_prepare(version="3.6.3", target=""):
+    """Build a shelf-ready SD tree; write it to a mounted card, or zip for download."""
+    if SD["busy"]:
+        log("SD prepare already running.", "error"); return
+    SD["busy"] = True
+    publish({"type": "sd", "busy": True})
+    try:
+        staging = HERE / "build" / f"sd-{version}"
+        log(f"Building SD image for RRF {version} (firmware + DWC + baseline config)…")
+        sd_image.build_tree(version, staging, cb=lambda m: log(m))
+        if target:
+            sd_image.write_to_card(staging, target, cb=lambda m: log(m))
+            log(f"SD card written at {target} — eject and insert into a flashed board.", "ok")
+            publish({"type": "sd", "busy": False, "mode": "card"})
+        else:
+            zp = FW_DIR / f"sd-{version}.zip"
+            sd_image.build_zip(staging, zp, cb=lambda m: log(m))
+            SD["zip"] = str(zp)
+            log("SD image zip ready — downloading…", "ok")
+            publish({"type": "sd", "busy": False, "mode": "zip", "zip": zp.name})
+    except Exception as e:
+        log(f"SD prepare failed: {e}", "error")
+        publish({"type": "sd", "busy": False})
+    finally:
+        SD["busy"] = False
+
+
 # ---- board log ----------------------------------------------------------------
 
 def load_boards():
@@ -348,6 +381,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps(load_boards()))
         elif self.path == "/api/boards.md":
             self._send(200, boards_markdown(load_boards()), "text/markdown; charset=utf-8")
+        elif self.path == "/api/sd/cards":
+            self._send(200, json.dumps(sd_image.candidate_sd_mounts()))
+        elif self.path == "/api/sd/download":
+            zp = SD.get("zip")
+            if zp and Path(zp).exists():
+                data = Path(zp).read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", f'attachment; filename="{Path(zp).name}"')
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self._send(404, "{}")
         elif self.path == "/api/events":
             self._sse()
         else:
@@ -364,6 +411,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, "{}")
         elif self.path == "/api/identify":
             threading.Thread(target=do_identify, daemon=True).start()
+            self._send(200, "{}")
+        elif self.path == "/api/sd/prepare":
+            threading.Thread(target=do_sd_prepare, kwargs={
+                "version": data.get("version", "3.6.3"),
+                "target": data.get("target", "")}, daemon=True).start()
             self._send(200, "{}")
         elif self.path == "/api/boards":
             rows = load_boards(); rows.append(data); save_boards(rows)
