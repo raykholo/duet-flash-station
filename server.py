@@ -8,10 +8,12 @@ and read M115/M122 over USB serial to identify the board.
 Run:  python3 server.py        then open http://127.0.0.1:8753
 """
 
-import json, os, queue, re, select, shutil, signal, subprocess, sys, termios
+import glob, json, os, queue, re, select, shutil, signal, subprocess, sys, termios
 import threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+import klipper_build
 
 HERE = Path(__file__).resolve().parent
 FW_DIR = HERE / "firmware"
@@ -20,6 +22,7 @@ PORT = int(os.environ.get("PORT", "8753"))
 
 SAMBA_USB = "03eb:6124"          # Atmel SAM-BA ROM bootloader
 DUET_CDC = "1d50:60ec"           # RRF firmware CDC (Duet 2 WiFi/Ethernet)
+KLIPPER_CDC = "1d50:614e"        # Klipper USB CDC
 FW_URL = "https://github.com/Duet3D/RepRapFirmware/releases/download/{v}/Duet2CombinedFirmware.bin"
 
 # ---- shared state -------------------------------------------------------------
@@ -27,7 +30,7 @@ FW_URL = "https://github.com/Duet3D/RepRapFirmware/releases/download/{v}/Duet2Co
 LOCK = threading.RLock()         # serialize device access (poller vs flash vs identify)
 SUBS = []                        # SSE subscriber queues
 STATE = {"phase": "empty", "device": None, "chip": None, "busy": False,
-         "progress": None, "last": None}
+         "progress": None, "last": None, "fw": None}   # fw: 'rrf' | 'klipper' (when running firmware)
 
 
 def publish(event):
@@ -130,7 +133,34 @@ def identify(dev):
     m122 = serial_query(dev, "M122 B0", 4)
     m = re.search(r"Board ID:\s*([A-Z0-9-]+)", m122)
     board_id = m.group(1) if m else None
-    return {"version": version, "variant": variant, "nic": nic, "board_id": board_id}
+    return {"fw": "rrf", "version": version, "variant": variant,
+            "nic": nic, "board_id": board_id}
+
+
+def klipper_serial_id():
+    """A booted Klipper board exposes /dev/serial/by-id/usb-Klipper_<mcu>_<chipid>-if00."""
+    for p in glob.glob("/dev/serial/by-id/*Klipper*"):
+        m = re.search(r"Klipper_([a-z0-9]+)_([0-9A-Fa-f]+)", os.path.basename(p))
+        if m:
+            return {"mcu": m.group(1), "chipid": m.group(2).upper(),
+                    "dev": os.path.realpath(p)}
+    return None
+
+
+def identify_klipper():
+    """Identify a Klipper board via its USB serial-by-id (MCU + unique chip id)."""
+    sid = klipper_serial_id()
+    if not sid:
+        return {"fw": "klipper", "version": None, "variant": "Klipper",
+                "nic": None, "board_id": None}
+    return {"fw": "klipper", "version": "klipper",
+            "variant": f"Klipper ({sid['mcu']})", "nic": None,
+            "board_id": sid["chipid"]}
+
+
+def newest_klipper_bin():
+    bins = sorted(FW_DIR.glob("klipper-duet2-*.bin"), key=lambda p: p.stat().st_mtime)
+    return bins[-1] if bins else None
 
 
 def ensure_firmware(version):
@@ -164,15 +194,20 @@ def poller():
                     dev = devs[0] if devs else None
                     if STATE["phase"] != "samba" or STATE["device"] != dev:
                         chip = bossac_info(dev) if dev else None
-                        set_state(phase="samba", device=dev, chip=chip)
+                        set_state(phase="samba", device=dev, chip=chip, fw=None)
+                elif usb_has(KLIPPER_CDC) or klipper_serial_id():
+                    sid = klipper_serial_id()
+                    dev = sid["dev"] if sid else (tty_devices() or [None])[0]
+                    if STATE["phase"] != "firmware" or STATE["fw"] != "klipper":
+                        set_state(phase="firmware", device=dev, chip=None, fw="klipper")
                 elif usb_has(DUET_CDC):
                     devs = tty_devices()
                     dev = devs[0] if devs else None
-                    if STATE["phase"] != "firmware" or STATE["device"] != dev:
-                        set_state(phase="firmware", device=dev, chip=None)
+                    if STATE["phase"] != "firmware" or STATE["fw"] != "rrf" or STATE["device"] != dev:
+                        set_state(phase="firmware", device=dev, chip=None, fw="rrf")
                 else:
                     if STATE["phase"] != "empty":
-                        set_state(phase="empty", device=None, chip=None)
+                        set_state(phase="empty", device=None, chip=None, fw=None)
             finally:
                 LOCK.release()
         time.sleep(1.5)
@@ -180,15 +215,25 @@ def poller():
 
 # ---- actions (run in their own thread) ----------------------------------------
 
-def do_flash(version):
+def do_flash(profile="rrf", version="3.6.3", rebuild=False):
     with LOCK:
         if not (STATE["phase"] == "samba" and STATE["device"]):
             log("No SAM-BA board to flash.", "error"); return
         dev = STATE["device"]
+        set_state(busy=True, progress={"phase": "preparing", "pct": 0})
         try:
-            fw = ensure_firmware(version)
+            if profile == "klipper":
+                cached = newest_klipper_bin()
+                if cached and not rebuild:
+                    fw = cached
+                    log(f"Using cached {fw.name} (tick Rebuild to recompile)")
+                else:
+                    log("Building Klipper for Duet 2 (SAM4E8E)…")
+                    fw, rev = klipper_build.build_klipper(cb=lambda m: log(m))
+            else:
+                fw = ensure_firmware(version)
         except Exception as e:
-            log(f"Firmware error: {e}", "error"); return
+            set_state(busy=False, progress=None); log(f"Firmware error: {e}", "error"); return
         set_state(busy=True, progress={"phase": "starting", "pct": 0})
         log(f"Flashing {fw.name} → {dev}")
         # No -R: a soft reset doesn't re-latch boot mode; UI prompts a power-cycle.
@@ -233,21 +278,25 @@ def do_flash(version):
 
 def do_identify():
     with LOCK:
-        dev = STATE["device"]
-        if not (STATE["phase"] == "firmware" and dev):
+        if STATE["phase"] != "firmware":
             log("Board isn't running firmware yet — power-cycle it first.", "error"); return
         set_state(busy=True)
-        log(f"Reading M115 / Board ID from {dev} …")
         try:
-            info = identify(dev)
+            if STATE["fw"] == "klipper":
+                log("Reading Klipper USB serial id …")
+                info = identify_klipper()
+            else:
+                log(f"Reading M115 / Board ID from {STATE['device']} …")
+                info = identify(STATE["device"])
         except Exception as e:
             set_state(busy=False); log(f"Identify failed: {e}", "error"); return
         set_state(busy=False, last=info)
         if info["board_id"]:
-            log(f"Identified: {info['variant']} · {info['board_id']} · RRF {info['version']}", "ok")
+            fwlabel = "Klipper" if info["fw"] == "klipper" else f"RRF {info['version']}"
+            log(f"Identified: {info['variant']} · {info['board_id']} · {fwlabel}", "ok")
             publish({"type": "identified", "info": info})
         else:
-            log("Couldn't read board ID — try again (board may still be booting).", "error")
+            log("Couldn't read board id — try again (board may still be booting).", "error")
 
 
 # ---- board log ----------------------------------------------------------------
@@ -270,9 +319,9 @@ def boards_markdown(rows):
            "| # | Board ID | Variant | Firmware | Disposition | Notes |",
            "|---|---|---|---|---|---|"]
     for i, r in enumerate(rows, 1):
+        fw = "Klipper" if r.get("fw") == "klipper" else f"RRF {r.get('version','?')}"
         out.append(f"| {i} | `{r.get('board_id','—')}` | {r.get('variant','?')} | "
-                   f"RRF {r.get('version','?')} | {r.get('disposition','spare')} | "
-                   f"{r.get('notes','')} |")
+                   f"{fw} | {r.get('disposition','spare')} | {r.get('notes','')} |")
     return "\n".join(out) + "\n"
 
 
@@ -308,8 +357,10 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", 0))
         data = json.loads(self.rfile.read(n) or "{}") if n else {}
         if self.path == "/api/flash":
-            threading.Thread(target=do_flash, args=(data.get("version", "3.6.3"),),
-                             daemon=True).start()
+            threading.Thread(target=do_flash, kwargs={
+                "profile": data.get("profile", "rrf"),
+                "version": data.get("version", "3.6.3"),
+                "rebuild": bool(data.get("rebuild"))}, daemon=True).start()
             self._send(200, "{}")
         elif self.path == "/api/identify":
             threading.Thread(target=do_identify, daemon=True).start()

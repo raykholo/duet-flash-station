@@ -8,12 +8,28 @@ unique Board ID), and keep a board log you can export to Markdown.
 Stdlib-only Python — **no pip installs**. All device work happens server-side;
 the browser is just the UI (live updates over Server-Sent Events).
 
+## Firmware profiles
+
+- **RepRapFirmware** — downloads `Duet2CombinedFirmware.bin` for the chosen
+  version from the Duet3D releases, flashes, identifies via `M115` + Board ID.
+- **Klipper (integrated build)** — builds a real `klipper.bin` from source for
+  the Duet 2 SAM4E8E (USB comm, no bootloader → app @ 0x400000) and flashes it
+  by the same BOSSA path. On the first build it auto-vendors a complete ARM
+  toolchain (xpack `arm-none-eabi-gcc`, ~290 MB, into `build/toolchain/`,
+  because Homebrew's ARM gcc lacks newlib) and clones Klipper into
+  `build/klipper/`. Subsequent builds reuse both; tick **Rebuild** to pull
+  latest Klipper and recompile. A Klipper board is identified via its USB
+  `/dev/serial/by-id/usb-Klipper_<mcu>_<chipid>` (MCU + unique chip id).
+  `klipper_build.py` also runs standalone: `python3 klipper_build.py`.
+
 ## Requirements
 
 - `bossac` on PATH (`brew install bossa`)
-- `lsusb`
+- `lsusb`, plus `git` + `make` for the Klipper build
 - Read/write on `/dev/ttyACM*` (be in the `dialout` group, or run with sudo)
 - Python 3.9+
+- ~300 MB + a few minutes for the first Klipper build (toolchain + compile);
+  fast thereafter
 
 ## Run
 

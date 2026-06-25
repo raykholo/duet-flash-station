@@ -1,4 +1,5 @@
 firmware/
+build/
 boards.json
 __pycache__/
 *.pyc

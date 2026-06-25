@@ -102,7 +102,14 @@
     <h2>Flash</h2>
     <div id="chipInfo" class="muted">No SAM-BA board detected. Short ERASE + press RESET on a board (DIAG solid).</div>
     <div class="row">
-      <div class="narrow"><label>RRF version</label><input id="ver" value="3.6.3"></div>
+      <div><label>Firmware</label><select id="profile">
+        <option value="rrf">RepRapFirmware</option>
+        <option value="klipper">Klipper (build from source)</option></select></div>
+      <div class="narrow" id="verWrap"><label>RRF version</label><input id="ver" value="3.6.3"></div>
+    </div>
+    <div class="row">
+      <label id="rebuildWrap" hidden style="flex:1;display:flex;align-items:center;gap:7px">
+        <input type="checkbox" id="rebuild" style="width:auto"> rebuild Klipper from latest source</label>
       <button id="flashBtn" disabled>Flash board</button>
     </div>
     <div id="prog" hidden><div id="progBar"></div></div>
@@ -221,29 +228,40 @@ es.onerror = ()=> $("#bannerText").innerHTML="<b>Server offline</b><div>is serve
 
 function showId(info){
   lastInfo = info;
+  const kl = info.fw==="klipper";
   const wifi = info.nic==="WiFi";
-  $("#rVariant").innerHTML = `<span class="chip ${wifi?'wifi':'eth'}">${info.variant||'?'}</span>`;
+  $("#rVariant").innerHTML = `<span class="chip ${kl?'':(wifi?'wifi':'eth')}"
+      ${kl?'style="background:#2b2410;color:#f0d8a0"':''}>${info.variant||'?'}</span>`;
   $("#rId").textContent = info.board_id||"—";
-  $("#rVer").textContent = info.version||"—";
-  const exp = $("#expect").value;
-  const mm = $("#mismatch");
-  if(exp!=="auto" && info.nic && exp!==info.nic){
+  $("#rVer").textContent = kl ? "Klipper" : (info.version||"—");
+  const exp = $("#expect").value, mm = $("#mismatch");
+  if(!kl && exp!=="auto" && info.nic && exp!==info.nic){
     mm.hidden=false;
     mm.innerHTML = `⚠️ Expected <b>${exp}</b> but board reports <b>${info.nic}</b>.`+
       (exp==="Ethernet"? " A populated RJ45 reporting WiFi = Ethernet controller not detected → likely faulty board.":"");
   } else mm.hidden=true;
-  $("#disp").value = (exp==="Ethernet" && info.nic==="WiFi") ? "suspect" : "spare";
+  $("#disp").value = kl ? "klipper"
+    : (exp==="Ethernet" && info.nic==="WiFi") ? "suspect" : "spare";
   $("#idResult").hidden=false; render();
 }
 
+function syncProfile(){
+  const kl = $("#profile").value==="klipper";
+  $("#verWrap").style.display = kl ? "none" : "";
+  $("#rebuildWrap").hidden = !kl;
+  $("#flashBtn").textContent = kl ? "Build + flash" : "Flash board";
+}
+$("#profile").onchange = syncProfile; syncProfile();
+
 $("#flashBtn").onclick = ()=> fetch("/api/flash",{method:"POST",
   headers:{"Content-Type":"application/json"},
-  body:JSON.stringify({version:$("#ver").value.trim()||"3.6.3"})});
+  body:JSON.stringify({profile:$("#profile").value, version:$("#ver").value.trim()||"3.6.3",
+    rebuild:$("#rebuild").checked})});
 $("#idBtn").onclick = ()=> fetch("/api/identify",{method:"POST"});
 
 $("#addBtn").onclick = async ()=>{
   if(!lastInfo) return;
-  const row = {board_id:lastInfo.board_id, variant:lastInfo.variant,
+  const row = {board_id:lastInfo.board_id, variant:lastInfo.variant, fw:lastInfo.fw,
     version:lastInfo.version, disposition:$("#disp").value, notes:$("#notes").value};
   await fetch("/api/boards",{method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify(row)});
