@@ -93,10 +93,12 @@ def serial_query(dev, cmd, timeout=3.0, settle=0.25):
         a = termios.tcgetattr(fd)
         a[0] = a[1] = a[3] = 0                    # iflag oflag lflag -> raw
         a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+        # Baud goes in the ispeed/ospeed slots of the attribute list. Python's
+        # termios does NOT expose cfsetispeed/cfsetospeed on any platform or
+        # version — calling them raises AttributeError.
+        a[4] = a[5] = termios.B115200
         a[6][termios.VMIN] = 0
         a[6][termios.VTIME] = 0
-        termios.cfsetispeed(a, termios.B115200)
-        termios.cfsetospeed(a, termios.B115200)
         termios.tcsetattr(fd, termios.TCSANOW, a)
         termios.tcflush(fd, termios.TCIOFLUSH)
         time.sleep(settle)
