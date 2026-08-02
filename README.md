@@ -131,3 +131,12 @@ Also runs standalone: `python3 sd_image.py --version 3.6.3 --zip sd.zip`
   that's a one-off per machine, not a bench-repeatable step.
 - The SD baseline `config.g` is a generic placeholder (no kinematics) — it gets
   the board onto DWC; the real machine config is added at install time.
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+This tool doesn't bundle any third-party code. It *downloads* RepRapFirmware
+binaries and *clones* Klipper at runtime, both GPLv3 and both staying under
+their own licenses in `firmware/` and `build/` (gitignored) — neither is
+redistributed here.

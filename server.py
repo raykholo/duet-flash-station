@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Duet Flash Station — local web app for bench-flashing Duet 2 (SAM4E) boards.
 
 Stdlib only (no pip installs). Serves a single-page UI and does all device work

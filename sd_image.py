@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Build a shelf-ready Duet 2 SD-card image (firmware + DWC + baseline config).
 
 Assembles the file tree a Duet 2 wants on its FAT SD card so a freshly-flashed

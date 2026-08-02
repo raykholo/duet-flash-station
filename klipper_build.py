@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Integrated Klipper firmware build for Duet 2 (SAM4E8E).
 
 Produces a flashable `klipper.bin` from source for the Duet 2 WiFi/Ethernet
