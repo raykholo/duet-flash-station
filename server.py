@@ -3,7 +3,8 @@
 
 Stdlib only (no pip installs). Serves a single-page UI and does all device work
 server-side: poll for SAM-BA, run `bossac`, detect the post-flash power-cycle,
-and read M115/M122 over USB serial to identify the board.
+read M115/M122 over USB serial to identify the board, and put a never-configured
+board onto WiFi with M587.
 
 Run:  python3 server.py        then open http://127.0.0.1:8753
 """
@@ -25,6 +26,7 @@ SAMBA_USB = "03eb:6124"          # Atmel SAM-BA ROM bootloader
 DUET_CDC = "1d50:60ec"           # RRF firmware CDC (Duet 2 WiFi/Ethernet)
 KLIPPER_CDC = "1d50:614e"        # Klipper USB CDC
 FW_URL = "https://github.com/Duet3D/RepRapFirmware/releases/download/{v}/Duet2CombinedFirmware.bin"
+WIFI_TIMEOUT = 30                # seconds to wait for association + DHCP after M552 S1
 
 # ---- shared state -------------------------------------------------------------
 
@@ -157,6 +159,25 @@ def identify_klipper():
     return {"fw": "klipper", "version": "klipper",
             "variant": f"Klipper ({sid['mcu']})", "nic": None,
             "board_id": sid["chipid"]}
+
+
+# ---- WiFi provisioning helpers ------------------------------------------------
+
+WIFI_IP_RE = re.compile(r"IP address (\d+\.\d+\.\d+\.\d+)")
+WIFI_AP_RE = re.compile(r"connected to access point (.+?)(?:,\s*IP|$)", re.IGNORECASE)
+
+
+def gq(s):
+    """Quote a string for an RRF gcode parameter — RRF escapes `"` by doubling it."""
+    return s.replace('"', '""')
+
+
+def scrub(text, *secrets):
+    """Redact secrets before anything reaches the log/UI."""
+    for s in secrets:
+        if s:
+            text = text.replace(s, "********")
+    return text
 
 
 def newest_klipper_bin():
@@ -300,6 +321,76 @@ def do_identify():
             log("Couldn't read board id — try again (board may still be booting).", "error")
 
 
+def do_provision_wifi(ssid="", psk="", forget=True):
+    """Store WiFi credentials on the board and bring the link up.
+
+    M587 writes the credentials into the *ESP8266 module's* own flash — not the
+    SD card, and not the SAM4E firmware. So they survive a BOSSA reflash, and a
+    board that already has them will rejoin on its own after every flash. This
+    step is only needed on a board that has never been on this network.
+
+    The password is never written to disk, never echoed to the activity log, and
+    never leaves this process except over the USB cable.
+    """
+    ssid = (ssid or "").strip()
+    if not ssid:
+        log("Enter an SSID first.", "error"); return
+    if not psk:
+        log("Enter the WiFi password first.", "error"); return
+    with LOCK:
+        if STATE["phase"] != "firmware" or STATE["fw"] != "rrf":
+            log("WiFi setup needs a board running RepRapFirmware — flash it and "
+                "power-cycle first.", "error"); return
+        dev = STATE["device"]
+        if not dev:
+            log("No serial device for this board.", "error"); return
+        set_state(busy=True)
+        try:
+            serial_query(dev, "M552 S0", 3)
+            log("M552 S0 — WiFi disabled")
+            if forget:
+                serial_query(dev, 'M588 S"*"', 3)
+                log('M588 S"*" — cleared stored networks')
+
+            out = serial_query(dev, f'M587 S"{gq(ssid)}" P"{gq(psk)}"', 4)
+            if re.search(r"error|bad |invalid|fail", out, re.IGNORECASE):
+                log(f"M587 rejected it: {scrub(out, psk).strip()}", "error")
+                set_state(busy=False); return
+            log(f"M587 — saved '{ssid}' to the ESP module's flash")
+
+            serial_query(dev, "M552 S1", 3)
+            log(f"M552 S1 — associating, polling up to {WIFI_TIMEOUT}s …")
+            ip = ap = None
+            end = time.time() + WIFI_TIMEOUT
+            while time.time() < end:
+                time.sleep(2)
+                out = serial_query(dev, "M552", 3)
+                m = WIFI_AP_RE.search(out)
+                if m:
+                    ap = m.group(1).strip().strip('",')
+                m = WIFI_IP_RE.search(out)
+                if m and m.group(1) != "0.0.0.0":
+                    ip = m.group(1); break
+
+            if not ip:
+                log("Didn't associate or get an IP in time. Usual causes:", "error")
+                log("  · SSID typo, or wrong password", "error")
+                log("  · 5 GHz-only network — the Duet 2's ESP8266 is 2.4 GHz only", "error")
+                log("  · WPA3-only — it generally needs WPA2, or WPA2/3 mixed mode", "error")
+                log("  · hidden SSID — join it once by name with the AP broadcasting", "error")
+                set_state(busy=False)
+                publish({"type": "wifi", "ok": False})
+                return
+
+            set_state(busy=False)
+            log(f"Associated with '{ap or ssid}' — IP {ip}", "ok")
+            publish({"type": "wifi", "ok": True, "ip": ip, "ssid": ap or ssid})
+        except Exception as e:
+            set_state(busy=False)
+            log(f"WiFi setup failed: {scrub(str(e), psk)}", "error")
+            publish({"type": "wifi", "ok": False})
+
+
 # ---- SD card image ------------------------------------------------------------
 
 SD = {"busy": False, "zip": None}
@@ -411,6 +502,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, "{}")
         elif self.path == "/api/identify":
             threading.Thread(target=do_identify, daemon=True).start()
+            self._send(200, "{}")
+        elif self.path == "/api/wifi":
+            threading.Thread(target=do_provision_wifi, kwargs={
+                "ssid": data.get("ssid", ""),
+                "psk": data.get("psk", ""),
+                "forget": bool(data.get("forget", True))}, daemon=True).start()
             self._send(200, "{}")
         elif self.path == "/api/sd/prepare":
             threading.Thread(target=do_sd_prepare, kwargs={

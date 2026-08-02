@@ -140,6 +140,28 @@
     </div>
   </div>
 
+  <!-- WiFi provisioning -->
+  <div class="card full">
+    <h2>WiFi · first-time setup</h2>
+    <div class="muted" style="margin:-4px 0 10px">Only needed for a board that has
+      <b>never</b> been on this network. <code>M587</code> stores credentials in the
+      ESP module's own flash, so they survive every future reflash — the password is
+      never saved to disk or shown in the log below.</div>
+    <div id="wifiHint" class="muted">Flash a board and power-cycle it first.</div>
+    <div class="row" style="margin-top:0">
+      <div><label>SSID</label><input id="wSsid" placeholder="network name" autocomplete="off"></div>
+      <div><label>Password</label><input id="wPsk" type="password" autocomplete="new-password"></div>
+      <button id="wifiBtn" class="alt" style="flex:0 0 auto" disabled>Provision WiFi</button>
+    </div>
+    <div class="row">
+      <label style="flex:1;display:flex;align-items:center;gap:7px">
+        <input type="checkbox" id="wForget" checked style="width:auto">
+        forget any networks already stored on the board</label>
+    </div>
+    <div id="wifiResult" class="alert" hidden
+         style="background:#0f2417;border:1px solid var(--accent);color:#a6e3b8"></div>
+  </div>
+
   <!-- SD card prep -->
   <div class="card full">
     <h2>Prepare SD card · shelf spare</h2>
@@ -168,6 +190,8 @@
 
 <script>
 const $ = s => document.querySelector(s);
+const esc = s => String(s??"").replace(/[<>&"]/g, c =>
+  ({"<":"&lt;",">":"&gt;","&":"&amp;",'"':"&quot;"}[c]));
 let state = {phase:"empty"}, lastInfo = null;
 
 function logLine(msg, level="info"){
@@ -210,6 +234,15 @@ function render(){
   $("#flashBtn").disabled = !(state.phase==="samba" && !busy);
   $("#idBtn").disabled = !(state.phase==="firmware" && !busy);
 
+  // WiFi panel — RRF only (M587 is a RepRapFirmware command)
+  const klipper = state.phase==="firmware" && state.fw==="klipper";
+  const canWifi = state.phase==="firmware" && !klipper && !busy;
+  $("#wifiBtn").disabled = !canWifi;
+  $("#wifiHint").style.display = canWifi ? "none" : "block";
+  $("#wifiHint").textContent = klipper
+    ? "This board is running Klipper — M587 is a RepRapFirmware command."
+    : "Flash a board and power-cycle it first.";
+
   // progress bar
   const p = state.progress;
   if(busy && p){ $("#prog").hidden=false; $("#progBar").style.width=(p.pct||0)+"%";
@@ -236,6 +269,15 @@ es.onmessage = e => {
   else if(ev.type==="log"){ logLine(ev.msg, ev.level); }
   else if(ev.type==="flashed"){ logLine("➜ Now power-cycle the board (unplug → 2s → replug).","ok"); }
   else if(ev.type==="identified"){ showId(ev.info); }
+  else if(ev.type==="wifi"){
+    const r = $("#wifiResult");
+    if(ev.ok){
+      $("#wPsk").value = "";           // don't leave the PSK sitting in the DOM
+      r.hidden = false;
+      r.innerHTML = `✅ Joined <b>${esc(ev.ssid)}</b> — DWC at ` +
+        `<a href="http://${esc(ev.ip)}" target="_blank" style="color:var(--accent2)">http://${esc(ev.ip)}</a>`;
+    } else r.hidden = true;
+  }
   else if(ev.type==="sd"){
     $("#sdBtn").disabled = !!ev.busy;
     if(ev.mode==="zip" && ev.zip) window.open("/api/sd/download","_blank");
@@ -275,6 +317,17 @@ $("#flashBtn").onclick = ()=> fetch("/api/flash",{method:"POST",
   body:JSON.stringify({profile:$("#profile").value, version:$("#ver").value.trim()||"3.6.3",
     rebuild:$("#rebuild").checked})});
 $("#idBtn").onclick = ()=> fetch("/api/identify",{method:"POST"});
+
+function provisionWifi(){
+  const ssid = $("#wSsid").value.trim(), psk = $("#wPsk").value;
+  if(!ssid || !psk){ logLine("Enter both an SSID and a password.","error"); return; }
+  $("#wifiResult").hidden = true;
+  fetch("/api/wifi",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({ssid, psk, forget:$("#wForget").checked})});
+}
+$("#wifiBtn").onclick = provisionWifi;
+$("#wPsk").addEventListener("keydown", e =>
+  { if(e.key==="Enter" && !$("#wifiBtn").disabled) provisionWifi(); });
 
 $("#addBtn").onclick = async ()=>{
   if(!lastInfo) return;
